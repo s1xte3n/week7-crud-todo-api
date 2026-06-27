@@ -1,49 +1,36 @@
+require('dotenv').config();
+
 const express = require('express');
-const Joi = require('joi');
+const cors = require('cors');
 
-const createTodoSchema = Joi.object({
-  task: Joi.string().min(3).required(),
-  completed: Joi.boolean(),
-});
+const logRequest = require('./middlewares/logger');
+const validateTodo = require('./middlewares/validator');
+const errorHandler = require('./middlewares/errorHandler');
 
-const updateTodoSchema = Joi.object({
-  task: Joi.string().min(3),
-  completed: Joi.boolean(),
-}).min(1);
+const connectDB = require('./database/db.js');
+
+const Todo = require("./models/todo.models.js");
 
 const app = express();
+
 app.use(express.json()); // Parse JSON bodies
 
-app.use((req, res, next) => {
-  console.log(
-    `[${new Date().toISOString()}] ${req.method} ${req.originalUrl}`
-  );
-  next();
-});
+app.use(cors());
 
-let todos = [
-  { id: 1, task: 'Learn Node.js', completed: false },
-  { id: 2, task: 'Build CRUD API', completed: false },
-];
+connectDB();
 
-// GET All – Read
-app.get('/todos', (req, res) => {
-  res.status(200).json(todos); // Send array as JSON
-});
+app.use(logRequest);
 
 // PATCH Update – Partial
-app.patch('/todos/:id', (req, res, next) => {
+app.patch('/todos/:id', validateTodo, async (req, res, next) => {
   try {
-    const { error } = updateTodoSchema.validate(req.body);
-
-    if (error) {
-      const err = new Error(error.details[0].message);
-      err.status = 400;
-      throw err;
-    }
-
-    const todo = todos.find(
-      (t) => t.id === parseInt(req.params.id)
+    const todo = await Todo.findByIdAndUpdate(
+      req.params.id,
+      req.body,
+      {
+        new: true,
+        runValidators: true,
+      }
     );
 
     if (!todo) {
@@ -52,8 +39,6 @@ app.patch('/todos/:id', (req, res, next) => {
       throw err;
     }
 
-    Object.assign(todo, req.body);
-
     res.status(200).json(todo);
   } catch (err) {
     next(err);
@@ -61,14 +46,11 @@ app.patch('/todos/:id', (req, res, next) => {
 });
 
 // DELETE Remove
-app.delete('/todos/:id', (req, res, next) => {
+app.delete('/todos/:id', async (req, res, next) => {
   try {
-    const id = parseInt(req.params.id);
-    const initialLength = todos.length;
+    const todo = await Todo.findByIdAndDelete(req.params.id);
 
-    todos = todos.filter((t) => t.id !== id);
-
-    if (todos.length === initialLength) {
+    if (!todo) {
       const err = new Error('Todo not found');
       err.status = 404;
       throw err;
@@ -80,24 +62,50 @@ app.delete('/todos/:id', (req, res, next) => {
   }
 });
 
-// GET Completed - Custom Read
-app.get('/todos/completed', (req, res) => {
-  const completed = todos.filter((t) => t.completed);
-  res.json(completed); // Custom Read!
+// GET
+app.get('/todos', async (req, res, next) => {
+  try {
+    const filter = {};
+
+    if (req.query.completed !== undefined) {
+      filter.completed = req.query.completed === 'true';
+    }
+
+    const todos = await Todo.find(filter);
+
+    res.status(200).json(todos);
+  } catch (error) {
+    next(error);
+  }
 });
 
 // GET Active
-app.get('/todos/active', (req, res) => {
-  const active = todos.filter((t) => !t.completed);
-  res.json(active);
+app.get('/todos/active', async (req, res, next) => {
+  try {
+    const todos = await Todo.find({
+      completed: false,
+    });
+
+    res.status(200).json(todos);
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET Completed
+app.get('/todos/completed', async (req, res, next) => {
+  try {
+    const todos = await Todo.find({ completed: true });
+    res.status(200).json(todos);
+  } catch (error) {
+    next(error);
+  }
 });
 
 // GET Single - Read by ID
-app.get('/todos/:id', (req, res, next) => {
+app.get('/todos/:id', async (req, res, next) => {
   try {
-    const todo = todos.find(
-      (t) => t.id === parseInt(req.params.id)
-    );
+    const todo = await Todo.findById(req.params.id);
 
     if (!todo) {
       const err = new Error('Todo not found');
@@ -112,37 +120,22 @@ app.get('/todos/:id', (req, res, next) => {
 });
 
 // POST New (With Valdiation) - Create
-app.post('/todos', (req, res, next) => {
+app.post('/todos', validateTodo, async (req, res, next) => {
   try {
-    const { error } = createTodoSchema.validate(req.body);
+    const { task, completed } = req.body;
 
-    if (error) {
-      const err = new Error(error.details[0].message);
-      err.status = 400;
-      throw err;
-    }
+    const todo = await Todo.create({
+      task,
+      completed
+    });
 
-    const newTodo = {
-      id: todos.length + 1,
-      task: req.body.task,
-      completed: false,
-    };
-
-    todos.push(newTodo);
-
-    res.status(201).json(newTodo);
+    res.status(201).json(todo);
   } catch (err) {
     next(err);
   }
 });
 
-app.use((err, req, res, next) => {
-  console.error(err.message);
-
-  res.status(err.status || 500).json({
-    error: err.message || 'Server error!',
-  });
-});
+app.use(errorHandler);
 
 const PORT = process.env.PORT || 3002;
 app.listen(PORT, () => console.log(`Server on port ${PORT}`));
